@@ -57,136 +57,140 @@ export default function Chat({ assistantState }) {
     return () => unsubscribeAuth();
   }, []);
 
-  // Verificar conexión con el backend periódicamente
+  // Suscribirse al estado de disponibilidad del backend (sin polling)
   useEffect(() => {
-    const checkConnection = async () => {
-      const online = await apiService.checkHealth();
-      setIsBackendOnline(online);
-    };
-    checkConnection();
-    const interval = setInterval(checkConnection, 8000);
-    return () => clearInterval(interval);
-  }, []);
+      const unsubscribeBackend = apiService.subscribeBackendStatus((online) => {
+        setIsBackendOnline(online);
+    });
+  apiService.checkHealth();
+  return () => unsubscribeBackend();
+}, []);
 
-  // Manejo de Inicio de Sesión
-  const handleAuthSubmit = async (e) => {
+// Manejo de Inicio de Sesión
+const handleAuthSubmit = async (e) => {
+  e.preventDefault();
+  setAuthError(null);
+
+  if (!authEmail.trim() || !authPassword.trim()) {
+    setAuthError('Por favor completa el correo y la contraseña.');
+    return;
+  }
+
+  setAuthLoading(true);
+  try {
+    await apiService.login(authEmail, authPassword);
+    setAuthPassword('');
+  } catch (err) {
+    setAuthError(err.message || 'Error al iniciar sesión.');
+  } finally {
+    setAuthLoading(false);
+  }
+};
+
+const handleLogout = () => {
+  apiService.logout();
+  setMessages([]);
+  setConversationId(null);
+};
+
+const handleSend = async (textToSend) => {
+  if (!isAuthenticated) return;
+
+  const query = (textToSend || input).trim();
+  if (!query || isSending) return;
+
+  setInput('');
+  setIsSending(true);
+
+  const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const userMsg = {
+    id: Date.now(),
+    sender: 'user',
+    text: query,
+    time: now,
+  };
+
+  setMessages((prev) => [...prev, userMsg]);
+
+  try {
+    const res = await apiService.sendMessage(query, conversationId);
+    if (res.conversationId) {
+      setConversationId(res.conversationId);
+    }
+
+    const botMsg = {
+      id: Date.now() + 1,
+      sender: 'rafael',
+      text: res.text,
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      tool: res.tool,
+    };
+    setMessages((prev) => [...prev, botMsg]);
+  } catch (err) {
+    const errorMsg = {
+      id: Date.now() + 1,
+      sender: 'rafael',
+      text: err.message || 'No se ha podido comunicar con Rafael.',
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      isError: true,
+    };
+    setMessages((prev) => [...prev, errorMsg]);
+  } finally {
+    setIsSending(false);
+    setTimeout(() => inputRef.current?.focus(), 100);
+  }
+};
+
+const handleKeyDown = (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
-    setAuthError(null);
+    handleSend();
+  }
+};
 
-    if (!authEmail.trim() || !authPassword.trim()) {
-      setAuthError('Por favor completa el correo y la contraseña.');
-      return;
-    }
+const clearChat = () => {
+  setMessages([]);
+  setConversationId(null);
+};
 
-    setAuthLoading(true);
-    try {
-      await apiService.login(authEmail, authPassword);
-      setAuthPassword('');
-    } catch (err) {
-      setAuthError(err.message || 'Error al iniciar sesión.');
-    } finally {
-      setAuthLoading(false);
-    }
-  };
+const handleSaveApiUrl = async () => {
+  setSettingsStatus('Probando conexión...');
+  const ok = await apiService.setApiUrl(customApiUrl);
+  setIsBackendOnline(ok);
+  if (ok) {
+    setSettingsStatus('¡Conectado exitosamente con Rafael API!');
+    setTimeout(() => {
+      setShowSettings(false);
+      setSettingsStatus(null);
+    }, 1200);
+  } else {
+    setSettingsStatus('No se pudo conectar con el servidor.');
+  }
+};
 
-  const handleLogout = () => {
-    apiService.logout();
-    setMessages([]);
-    setConversationId(null);
-  };
-
-  const handleSend = async (textToSend) => {
-    if (!isAuthenticated) return;
-
-    const query = (textToSend || input).trim();
-    if (!query || isSending) return;
-
-    setInput('');
-    setIsSending(true);
-
-    const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const userMsg = {
-      id: Date.now(),
-      sender: 'user',
-      text: query,
-      time: now,
-    };
-
-    setMessages((prev) => [...prev, userMsg]);
-
-    try {
-      const res = await apiService.sendMessage(query, conversationId);
-      if (res.conversationId) {
-        setConversationId(res.conversationId);
-      }
-
-      const botMsg = {
-        id: Date.now() + 1,
-        sender: 'rafael',
-        text: res.text,
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        tool: res.tool,
-      };
-      setMessages((prev) => [...prev, botMsg]);
-    } catch (err) {
-      const errorMsg = {
-        id: Date.now() + 1,
-        sender: 'rafael',
-        text: err.message || 'No se ha podido comunicar con Rafael.',
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        isError: true,
-      };
-      setMessages((prev) => [...prev, errorMsg]);
-    } finally {
-      setIsSending(false);
-      setTimeout(() => inputRef.current?.focus(), 100);
-    }
-  };
-
-  const handleKeyDown = (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
-    }
-  };
-
-  const clearChat = () => {
-    setMessages([]);
-    setConversationId(null);
-  };
-
-  const handleSaveApiUrl = async () => {
-    setSettingsStatus('Probando conexión...');
-    const ok = await apiService.setApiUrl(customApiUrl);
-    setIsBackendOnline(ok);
-    if (ok) {
-      setSettingsStatus('¡Conectado exitosamente con Rafael API!');
-      setTimeout(() => {
-        setShowSettings(false);
-        setSettingsStatus(null);
-      }, 1200);
-    } else {
-      setSettingsStatus('No se pudo conectar con el servidor.');
-    }
-  };
-
-  return (
-    <div className={`chat-panel-container ${!isAuthenticated ? 'chat-panel-locked' : ''}`}>
-      {/* Cabecera del Chat */}
-      <div className="chat-header glass-panel">
-        <div className="chat-header-info">
-          <div className="avatar-core">
-            <Bot size={18} className="text-neon" />
+return (
+  <div className={`chat-panel-container ${!isAuthenticated ? 'chat-panel-locked' : ''}`}>
+    {/* Cabecera del Chat */}
+    <div className="chat-header glass-panel">
+      <div className="chat-header-info">
+        <div className="avatar-core">
+          <Bot size={18} className="text-neon" />
+        </div>
+        <div>
+          <div className="chat-title-row">
+            <span className="chat-agent-name">Rafael</span>
+            <span className="chat-agent-badge">AI ASSISTANT</span>
           </div>
-          <div>
-            <div className="chat-title-row">
-              <span className="chat-agent-name">Rafael</span>
-              <span className="chat-agent-badge">AI ASSISTANT</span>
-            </div>
-            <div className="chat-status-sub">
+            <div
+              className={`chat-status-sub ${!isBackendOnline ? 'clickable' : ''}`}
+              onClick={() => {
+                if (!isBackendOnline) apiService.checkHealth({ force: true });
+              }}
+              title={!isBackendOnline ? 'Haz clic para reintentar conexión' : 'Servidor en línea'}
+            >
               <span className={`status-dot ${isBackendOnline ? 'online' : 'offline'}`} />
               <span className="status-label">
-                {isBackendOnline ? 'Servidor Conectado' : 'Sin conexión al servidor'}
+                {isBackendOnline ? 'Servidor Conectado' : 'Sin conexión (reintentar)'}
               </span>
             </div>
           </div>
@@ -376,9 +380,8 @@ export default function Chat({ assistantState }) {
                     </div>
 
                     <div
-                      className={`message-bubble ${isBot ? 'bubble-rafael' : 'bubble-user'} ${
-                        msg.isError ? 'bubble-error' : ''
-                      }`}
+                      className={`message-bubble ${isBot ? 'bubble-rafael' : 'bubble-user'} ${msg.isError ? 'bubble-error' : ''
+                        }`}
                     >
                       {msg.text}
                     </div>
@@ -433,5 +436,5 @@ export default function Chat({ assistantState }) {
         </button>
       </div>
     </div>
-  );
+    );
 }

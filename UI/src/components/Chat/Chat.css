@@ -72,6 +72,15 @@
   margin-top: 2px;
 }
 
+.chat-status-sub.clickable {
+  cursor: pointer;
+}
+
+.chat-status-sub.clickable:hover .status-label {
+  color: var(--text-main);
+  text-decoration: underline;
+}
+
 .status-dot {
   width: 7px;
   height: 7px;
