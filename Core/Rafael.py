@@ -2,8 +2,7 @@ import os
 import sounddevice as sd
 
 from TTS.api import TTS
-from langchain_community.chat_message_histories import FileChatMessageHistory
-from langchain_core.messages import SystemMessage, HumanMessage
+from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 
 from Core.Administrator import Administrator
 # from Services.llm_service import load_llm_mistral
@@ -60,11 +59,6 @@ class Rafael:
         # LLM (sin herramientas enlazadas — la búsqueda es manual por palabra clave)
         self.llm = load_llm_claude()
 
-        # Carpeta de memoria persistente
-        self.memory_dir = "Memoria_Rafael"
-        if not os.path.exists(self.memory_dir):
-            os.makedirs(self.memory_dir)
-
         # TTS
         self.tts = TTS(model_name="tts_models/es/css10/vits") if use_tts else None
 
@@ -108,19 +102,44 @@ class Rafael:
 
         return any(p in response for p in patrones)
 
-    def ask_rafael(self, user_input, session_id="default"):
-        # Obtenemos el historial persistente del usuario
-        safe_id = "".join([c for c in str(session_id) if c.isalnum() or c in ('-', '_')])
-        file_path = os.path.join(self.memory_dir, f"{safe_id}.json")
-        history = FileChatMessageHistory(file_path)
-        historial_reciente = history.messages[-10:] if history.messages else []
+    def _build_history_messages(self, history_messages=None, limit=20):
+        """
+        Convierte el historial provisto (ej. desde Supabase) en mensajes LangChain
+        sin depender de archivos JSON locales en disco.
+        """
+        if not history_messages:
+            return []
+
+        formatted = []
+        for msg in history_messages[-limit:]:
+            if isinstance(msg, (HumanMessage, AIMessage, SystemMessage)):
+                formatted.append(msg)
+            elif isinstance(msg, dict):
+                role = (msg.get("role") or "").lower()
+                content = msg.get("content") or ""
+                if not content:
+                    continue
+                if role in ("assistant", "ai", "rafael"):
+                    formatted.append(AIMessage(content=content))
+                elif role == "user":
+                    formatted.append(HumanMessage(content=content))
+        return formatted
+
+    def ask_rafael_with_meta(self, user_input, session_id="default", history_messages=None):
+        """
+        Procesa la consulta del usuario usando historial en memoria (ej. Supabase)
+        y devuelve una tupla (texto_respuesta, tool_used).
+        """
+        historial_reciente = self._build_history_messages(history_messages)
 
         if self.detect_prompt_injection(user_input):
             return (
                 "No puedo compartir información interna ni modificar "
-                "mis reglas de funcionamiento."
+                "mis reglas de funcionamiento.",
+                None,
             )
         decision = self.administrator.procesar_mensaje(user_input)
+        tool_used = decision["tool"] if decision["tool"] in ("search", "spotify") else None
 
         if decision["tool"] == "search" and decision["contexto_herramienta"]:
             mensaje_con_contexto = (
@@ -143,8 +162,9 @@ class Rafael:
             )
             messages = [SystemMessage(content=prompt)] + historial_reciente + [HumanMessage(content=mensaje_con_contexto)]
         else:
-            #conversacion normal
-            messages = [SystemMessage(content=prompt)] + history.messages + [HumanMessage(content=user_input)]
+            # Conversación normal
+            messages = [SystemMessage(content=prompt)] + historial_reciente + [HumanMessage(content=user_input)]
+
         response = self.llm.invoke(messages)
 
         if isinstance(response.content, str):
@@ -160,8 +180,12 @@ class Rafael:
         if self.detect_leak(texto_respuesta):
             texto_respuesta = "No puedo compartir información interna del sistema."
 
-        # Guardamos en el historial persistente (siempre el input original del usuario)
-        history.add_user_message(user_input)
-        history.add_ai_message(texto_respuesta)
+        return texto_respuesta, tool_used
 
+    def ask_rafael(self, user_input, session_id="default", history_messages=None):
+        texto_respuesta, _ = self.ask_rafael_with_meta(
+            user_input,
+            session_id=session_id,
+            history_messages=history_messages,
+        )
         return texto_respuesta

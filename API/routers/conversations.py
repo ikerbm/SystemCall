@@ -35,7 +35,7 @@ async def list_conversations(
         query = (
             client.table("conversations")
             .select("*")
-            .order("created_at", desc=True)
+            .order("updated_at", desc=True)
             .range(offset, offset + limit - 1)
         )
         response = query.execute()

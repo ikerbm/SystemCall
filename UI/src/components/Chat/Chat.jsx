@@ -27,6 +27,7 @@ export default function Chat({ assistantState }) {
   const [customApiUrl, setCustomApiUrl] = useState(apiService.getApiUrl());
   const [settingsStatus, setSettingsStatus] = useState(null);
   const [conversationId, setConversationId] = useState(null);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
 
   // Estados de Autenticación
   const [isAuthenticated, setIsAuthenticated] = useState(apiService.isAuthenticated());
@@ -61,126 +62,178 @@ export default function Chat({ assistantState }) {
   useEffect(() => {
       const unsubscribeBackend = apiService.subscribeBackendStatus((online) => {
         setIsBackendOnline(online);
-    });
-  apiService.checkHealth();
-  return () => unsubscribeBackend();
-}, []);
+      });
+    if (!apiService.isAuthenticated()) {
+      apiService.checkHealth();
+    }
+    return () => unsubscribeBackend();
+  }, []);
 
-// Manejo de Inicio de Sesión
-const handleAuthSubmit = async (e) => {
-  e.preventDefault();
-  setAuthError(null);
-
-  if (!authEmail.trim() || !authPassword.trim()) {
-    setAuthError('Por favor completa el correo y la contraseña.');
-    return;
-  }
-
-  setAuthLoading(true);
-  try {
-    await apiService.login(authEmail, authPassword);
-    setAuthPassword('');
-  } catch (err) {
-    setAuthError(err.message || 'Error al iniciar sesión.');
-  } finally {
-    setAuthLoading(false);
-  }
-};
-
-const handleLogout = () => {
-  apiService.logout();
-  setMessages([]);
-  setConversationId(null);
-};
-
-const handleSend = async (textToSend) => {
-  if (!isAuthenticated) return;
-
-  const query = (textToSend || input).trim();
-  if (!query || isSending) return;
-
-  setInput('');
-  setIsSending(true);
-
-  const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const userMsg = {
-    id: Date.now(),
-    sender: 'user',
-    text: query,
-    time: now,
-  };
-
-  setMessages((prev) => [...prev, userMsg]);
-
-  try {
-    const res = await apiService.sendMessage(query, conversationId);
-    if (res.conversationId) {
-      setConversationId(res.conversationId);
+  // Restaurar la última conversación y su historial desde Supabase al iniciar sesión o recargar
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setMessages([]);
+      setConversationId(null);
+      return;
     }
 
-    const botMsg = {
-      id: Date.now() + 1,
-      sender: 'rafael',
-      text: res.text,
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      tool: res.tool,
-    };
-    setMessages((prev) => [...prev, botMsg]);
-  } catch (err) {
-    const errorMsg = {
-      id: Date.now() + 1,
-      sender: 'rafael',
-      text: err.message || 'No se ha podido comunicar con Rafael.',
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      isError: true,
-    };
-    setMessages((prev) => [...prev, errorMsg]);
-  } finally {
-    setIsSending(false);
-    setTimeout(() => inputRef.current?.focus(), 100);
-  }
-};
+    let cancelled = false;
+    const loadLatestHistory = async () => {
+      setIsLoadingHistory(true);
+      try {
+        const conversations = await apiService.getConversations(1, 0);
+        if (cancelled || !Array.isArray(conversations) || conversations.length === 0) {
+          return;
+        }
 
-const handleKeyDown = (e) => {
-  if (e.key === 'Enter' && !e.shiftKey) {
+        const latestConv = conversations[0];
+        setConversationId(latestConv.id);
+
+        const rawMessages = await apiService.getConversationMessages(latestConv.id);
+        if (cancelled || !Array.isArray(rawMessages)) {
+          return;
+        }
+
+        const formatted = rawMessages.map((msg) => ({
+          id: msg.id,
+          sender: msg.role === 'assistant' ? 'rafael' : 'user',
+          text: msg.content,
+          time: msg.created_at
+            ? new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            : '',
+          tool: msg.tool_used || null,
+        }));
+        setMessages(formatted);
+      } catch (err) {
+        console.warn('[Chat] No se pudo cargar el historial de Supabase:', err.message);
+      } finally {
+        if (!cancelled) {
+          setIsLoadingHistory(false);
+        }
+      }
+    };
+
+    loadLatestHistory();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated]);
+
+  // Manejo de Inicio de Sesión
+  const handleAuthSubmit = async (e) => {
     e.preventDefault();
-    handleSend();
-  }
-};
+    setAuthError(null);
 
-const clearChat = () => {
-  setMessages([]);
-  setConversationId(null);
-};
+    if (!authEmail.trim() || !authPassword.trim()) {
+      setAuthError('Por favor completa el correo y la contraseña.');
+      return;
+    }
 
-const handleSaveApiUrl = async () => {
-  setSettingsStatus('Probando conexión...');
-  const ok = await apiService.setApiUrl(customApiUrl);
-  setIsBackendOnline(ok);
-  if (ok) {
-    setSettingsStatus('¡Conectado exitosamente con Rafael API!');
-    setTimeout(() => {
-      setShowSettings(false);
-      setSettingsStatus(null);
-    }, 1200);
-  } else {
-    setSettingsStatus('No se pudo conectar con el servidor.');
-  }
-};
+    setAuthLoading(true);
+    try {
+      await apiService.login(authEmail, authPassword);
+      setAuthPassword('');
+    } catch (err) {
+      setAuthError(err.message || 'Error al iniciar sesión.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
 
-return (
-  <div className={`chat-panel-container ${!isAuthenticated ? 'chat-panel-locked' : ''}`}>
-    {/* Cabecera del Chat */}
-    <div className="chat-header glass-panel">
-      <div className="chat-header-info">
-        <div className="avatar-core">
-          <Bot size={18} className="text-neon" />
-        </div>
-        <div>
-          <div className="chat-title-row">
-            <span className="chat-agent-name">Rafael</span>
-            <span className="chat-agent-badge">AI ASSISTANT</span>
+  const handleLogout = () => {
+    apiService.logout();
+    setMessages([]);
+    setConversationId(null);
+  };
+
+  const handleSend = async (textToSend) => {
+    if (!isAuthenticated) return;
+
+    const query = (textToSend || input).trim();
+    if (!query || isSending) return;
+
+    setInput('');
+    setIsSending(true);
+
+    const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const userMsg = {
+      id: Date.now(),
+      sender: 'user',
+      text: query,
+      time: now,
+    };
+
+    setMessages((prev) => [...prev, userMsg]);
+
+    try {
+      const res = await apiService.sendMessage(query, conversationId);
+      if (res.conversationId) {
+        setConversationId(res.conversationId);
+      }
+
+      const botMsg = {
+        id: Date.now() + 1,
+        sender: 'rafael',
+        text: res.text,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        tool: res.tool,
+      };
+      setMessages((prev) => [...prev, botMsg]);
+    } catch (err) {
+      const errorMsg = {
+        id: Date.now() + 1,
+        sender: 'rafael',
+        text: err.message || 'No se ha podido comunicar con Rafael.',
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        isError: true,
+      };
+      setMessages((prev) => [...prev, errorMsg]);
+    } finally {
+      setIsSending(false);
+      setTimeout(() => inputRef.current?.focus(), 100);
+    }
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSend();
+    }
+  };
+
+  const clearChat = () => {
+    setMessages([]);
+    setConversationId(null);
+  };
+
+  const handleSaveApiUrl = async () => {
+    setSettingsStatus('Probando conexión...');
+    const ok = await apiService.setApiUrl(customApiUrl);
+    setIsBackendOnline(ok);
+    if (ok) {
+      setSettingsStatus('¡Conectado exitosamente con Rafael API!');
+      setTimeout(() => {
+        setShowSettings(false);
+        setSettingsStatus(null);
+      }, 1200);
+    } else {
+      setSettingsStatus('No se pudo conectar con el servidor.');
+    }
+  };
+
+  return (
+    <div className={`chat-panel-container ${!isAuthenticated ? 'chat-panel-locked' : ''}`}>
+      {/* Cabecera del Chat */}
+      <div className="chat-header glass-panel">
+        <div className="chat-header-info">
+          <div className="avatar-core">
+            <Bot size={18} className="text-neon" />
           </div>
+          <div>
+            <div className="chat-title-row">
+              <span className="chat-agent-name">Rafael</span>
+              <span className="chat-agent-badge">AI ASSISTANT</span>
+            </div>
             <div
               className={`chat-status-sub ${!isBackendOnline ? 'clickable' : ''}`}
               onClick={() => {
@@ -215,7 +268,7 @@ return (
             className="chat-action-btn"
             onClick={clearChat}
             disabled={!isAuthenticated}
-            title="Limpiar conversación"
+            title="Iniciar nueva conversación"
           >
             <RefreshCw size={15} />
           </button>
@@ -334,7 +387,17 @@ return (
         ) : (
           /* CONVERSACIÓN NORMAL SI ESTÁ AUTENTICADO */
           <>
-            {messages.length === 0 && (
+              { isLoadingHistory && messages.length === 0 && (
+                <div className="empty-chat-placeholder">
+                  <Bot size={32} className="placeholder-icon" />
+                  <p className="placeholder-title">Cargando conversación...</p>
+                  <p className="placeholder-sub">
+                    Recuperando tu historial desde Supabase.
+                  </p>
+                </div>
+              )}
+
+            {!isLoadingHistory && messages.length === 0 && (
               <div className="empty-chat-placeholder">
                 <Bot size={32} className="placeholder-icon" />
                 <p className="placeholder-title">Rafael está listo</p>
@@ -436,5 +499,5 @@ return (
         </button>
       </div>
     </div>
-    );
+  );
 }
